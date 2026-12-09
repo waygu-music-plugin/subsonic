@@ -328,6 +328,7 @@ func (c *Catalog) AlbumsPager() *paging.Pager[pluginapi.Playlist] {
 	if c.Albums != nil {
 		return c.Albums
 	}
+	sort := c.AlbumSort
 	c.Albums = c.cardPager(func(ctx context.Context, page int) ([]pluginapi.Playlist, int, error) {
 		provider := c.Session.Provider()
 		if provider == nil {
@@ -335,7 +336,7 @@ func (c *Catalog) AlbumsPager() *paging.Pager[pluginapi.Playlist] {
 		}
 		res, err := provider.Page(ctx, platform.PageRequest{
 			Kind: platform.ListAlbums,
-			Sort: c.AlbumSort,
+			Sort: sort,
 			Page: page - 1,
 			Size: CardsPage,
 		})

@@ -2,86 +2,97 @@ package subsonic
 
 import (
 	"fmt"
+	"github.com/waygu-music-plugin/sdk/pluginapi"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	backend "github.com/waygu-music-plugin/subsonic/internal/client"
 )
 
-func (h *Home) sidebar(c *ui.Context) {
+func (h *Home) sidebar() {
 	if h == nil || h.host == nil || h.state == nil {
 		return
 	}
-	h.searchField(c, "搜索歌曲、专辑、歌手", func(query string) {
+	h.searchField("搜索歌曲、专辑、歌手", func(query string) {
 		if query = strings.TrimSpace(query); query != "" {
 			h.navigate(Route{Page: PageSearch, Query: query, Kind: "songs"})
 		}
 	})
 
 	prof := h.state.Profile()
-	ui.Scroll(c.Key(string(prof.ID)+"-nav")).TrackScroll(&h.navScroll).Grow(1).Margin(0, -6).Padding(0, 6).Gap(4).Children(func() {
-		if h.state.Connecting() {
-			h.sidebarLoading(c)
-		} else if !h.state.Connected() {
-			h.navItem(c, iconServer, "连接 "+prof.Name, Route{Page: PageLibrary})
-		} else {
-			h.navItem(c, iconNote, "音乐库", Route{Page: PageLibrary})
-			h.navItem(c, iconAlbum, "专辑", Route{Page: PageAlbums})
-			h.navItem(c, iconUser, "歌手", Route{Page: PageArtists})
-			h.navItem(c, iconHeart, "我喜欢", Route{Page: PagePlaylist, ID: backend.FavoritesID})
-			h.navItem(c, iconClock, "最近播放", Route{Page: PagePlaylist, ID: backend.RecentID})
-			h.navItem(c, iconFolder, "文件夹", Route{Page: PageFolders})
-		}
+	ui.ScrollView().Key(string(prof.ID)+"-nav").TrackScroll(h.navScroll).Style(s.Grow(1), s.Margin(0, -6), s.Padding(0, 6), s.Gap(4)).Children(func() {
+		ui.Dynamic(func() {
+			status := h.connectionView.Get()
+			if status.connecting {
+				h.sidebarLoading()
+			} else if !status.connected {
+				h.navItem(iconServer, "连接 "+prof.Name, Route{Page: PageLibrary})
+			} else {
+				h.navItem(iconNote, "音乐库", Route{Page: PageLibrary})
+				h.navItem(iconAlbum, "专辑", Route{Page: PageAlbums})
+				h.navItem(iconUser, "歌手", Route{Page: PageArtists})
+				h.navItem(iconHeart, "我喜欢", Route{Page: PagePlaylist, ID: backend.FavoritesID})
+				h.navItem(iconClock, "最近播放", Route{Page: PagePlaylist, ID: backend.RecentID})
+				h.navItem(iconFolder, "文件夹", Route{Page: PageFolders})
+			}
 
-		if h.route.Page == PageSearch || h.route.Page == PageSearchAlbums || h.route.Page == PageSearchArtists {
-			h.navItem(c, iconSearch, "搜索结果", h.route)
-		}
+			ui.DynamicOn(h.navigation.Get, func(nav navigationView) {
+				switch nav.route.Page {
+				case PageSearch, PageSearchAlbums, PageSearchArtists:
+					h.navItem(iconSearch, "搜索结果", nav.route)
+				}
+			})
 
-		if h.state.Connected() {
-			playlistHeader(c, func() { h.RequestNewPlaylist(nil) })
-			for _, pl := range h.state.Playlists() {
-				r := Route{Page: PagePlaylist, ID: pl.ID}
-				h.playlistItem(c, fmt.Sprintf("%s-playlist-%d", prof.ID, pl.ID), pl, h.route == r, func(m *ui.Menu) {
-					h.playlistMenu(m, pl)
-				}, func() {
-					h.navigate(r)
+			if status.connected {
+				playlistHeader(func() { h.RequestNewPlaylist(nil) })
+				ui.For(h.playlistView.Get, func(pl pluginapi.Playlist) int64 { return pl.ID }, func(pl pluginapi.Playlist) {
+					r := Route{Page: PagePlaylist, ID: pl.ID}
+					h.playlistItem(fmt.Sprintf("%s-playlist-%d", prof.ID, pl.ID), pl, func() bool { return h.navigation.Get().route == r }, func(m *ui.Menu) {
+						h.playlistMenu(m, pl)
+					}, func() {
+						h.navigate(r)
+					})
 				})
 			}
-		}
+		})
 	})
 
-	cfg := toConnectionConfig(h.state.Config())
-	username, status := cfg.Username, "未连接"
-	if h.state.Connecting() {
+	ui.DynamicOn(h.connectionView.Get, func(view connectionStatus) {
+		cfg := toConnectionConfig(h.state.Config())
+		username, status := cfg.Username, "未连接"
+		if view.connecting {
+			if username == "" {
+				username = prof.Name
+			}
+			status = "正在连接…"
+		}
 		if username == "" {
-			username = prof.Name
+			username = prof.Name + "（未连接）"
 		}
-		status = "正在连接…"
-	}
-	if username == "" {
-		username = prof.Name + "（未连接）"
-	}
-	if h.state.Connected() {
-		if username == prof.Name+"（未连接）" {
-			username = prof.Name
+		if view.connected {
+			if username == prof.Name+"（未连接）" {
+				username = prof.Name
+			}
+			status = "已连接"
+			if info := h.state.Client().ServerInfo(); info != nil && info.ServerVersion != "" {
+				status = info.Type + " " + info.ServerVersion
+			}
+		} else if view.errorText != "" {
+			status = "连接失败"
 		}
-		status = "已连接"
-		if info := h.state.Client().ServerInfo(); info != nil && info.ServerVersion != "" {
-			status = info.Type + " " + info.ServerVersion
-		}
-	} else if err := h.state.Error(); err != nil {
-		status = "连接失败"
-	}
 
-	actions := h.accountActions()
-	h.accountRow(c, username, status, actions)
+		actions := h.accountActions()
+		h.accountRow(username, status, actions)
+	})
 }
 
-func (h *Home) sidebarLoading(c *ui.Context) {
+func (h *Home) sidebarLoading() {
 	for i, w := range []float32{56, 44, 36, 36, 52} {
-		ui.Row(c.Key(fmt.Sprintf("subsonic-nav-loading-%d", i))).Height(34).PaddingX(10).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(16, 16).Radius(4).Background(c.Theme().SurfaceHover)
-			ui.Box(c).Width(w).Height(12).Radius(4).Background(c.Theme().SurfaceHover)
+		ui.Row().Key(fmt.Sprintf("subsonic-nav-loading-%d", i)).Style(s.Height(34), s.Padding(0, 10, 0, 10), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Background(s.Palette.SurfaceHover))
+
+			ui.Box().Style(s.Width(w), s.Height(12), s.Radius(4), s.Background(s.Palette.SurfaceHover))
 		})
 	}
 }

@@ -3,31 +3,33 @@ package subsonic
 import (
 	"fmt"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/waygu-music-plugin/sdk/desktop"
 
 	backend "github.com/waygu-music-plugin/subsonic/internal/client"
 )
 
-func (h *Home) Settings(c *ui.Context) {
+func (h *Home) Settings() {
+	c := ui.Current()
 	if h == nil || h.host == nil || h.state == nil {
 		return
 	}
 	t := *c.Theme()
-	c.Root().Background(t.Background)
+	c.Root().Style(s.Background(t.Background))
 	prof := h.state.Profile()
-	ui.Scroll(c).Fill().Padding(24, 28, 32, 28).Gap(8).Children(func() {
-		ui.Text(c, prof.Name).FontSize(12).FontWeight(600).TextColor(t.TextMuted).Margin(14, 4, 4, 4)
-		ui.Column(c).Radius(12).Background(t.Background).Border(1, t.Border).Dividers(1, t.Border).Children(func() {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24, 28, 32, 28), s.Gap(8)).Children(func() {
+		ui.Text(prof.Name).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(t.TextMuted), s.Margin(14, 4, 4, 4))
+		ui.Column().Style(s.Radius(12), s.Background(t.Background), s.BorderWidth(1), s.BorderColor(t.Border)).Dividers(s.Rule{Width: 1, Color: t.Border}).Children(func() {
 			if switcher, ok := h.host.(desktop.PluginEntrySwitcher); ok && switcher.CanSwitchPluginEntry() {
-				h.connectionType(c, switcher, prof)
+				h.connectionType(switcher, prof)
 			}
 			var cfg connectionConfig
 			if h.runtime != nil {
 				cfg = h.runtime.Config()
 			}
-			ui.Row(c).Padding(12, 16).Gap(16).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).Gap(3).Children(func() {
+			ui.Row().Style(s.Padding(12, 16), s.Gap(16), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
 					name := "未连接"
 					desc := "连接后可播放音乐库、专辑、歌手和歌单"
 					if h.state.Connected() {
@@ -44,60 +46,62 @@ func (h *Home) Settings(c *ui.Context) {
 					if err := h.state.Error(); err != nil {
 						desc = "连接失败：" + err.Error()
 					}
-					ui.Text(c, name).FontSize(13.5).FontWeight(500)
-					ui.Text(c, desc).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(name).Style(s.FontSize(13.5), s.FontWeight(500))
+					ui.Text(desc).Style(s.FontSize(12), s.TextColor(t.TextMuted))
 				})
 				label := "连接…"
 				if h.state.Connected() {
 					label = "重新连接…"
 				}
-				if actionPill(c, string(prof.ID)+"-connection-open", iconServer, label, true).Clicked() {
+				actionPill(string(prof.ID)+"-connection-open", iconServer, label, true).OnClick(func() {
 					h.openConnection()
-				}
-				if h.state.Connected() && actionPill(c, string(prof.ID)+"-disconnect", iconSignOut, "断开", false).Clicked() {
-					h.disconnect()
+				})
+				if h.state.Connected() {
+					actionPill(string(prof.ID)+"-disconnect", iconSignOut, "断开", false).OnClick(func() {
+						h.disconnect()
+					})
 				}
 			})
 		})
-		ui.Text(c, "播放与码率").FontSize(12).FontWeight(600).TextColor(t.TextMuted).Margin(14, 4, 4, 4)
-		ui.Column(c).Radius(12).Background(t.Background).Border(1, t.Border).Dividers(1, t.Border).Children(func() {
-			h.transcodeSettings(c, t)
+		ui.Text("播放与码率").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(t.TextMuted), s.Margin(14, 4, 4, 4))
+		ui.Column().Style(s.Radius(12), s.Background(t.Background), s.BorderWidth(1), s.BorderColor(t.Border)).Dividers(s.Rule{Width: 1, Color: t.Border}).Children(func() {
+			h.transcodeSettings(t)
 		})
-		h.desktopSettings(c)
+		h.desktopSettings()
 	})
-	h.connectionDialog(c)
+	h.connectionDialog()
 }
 
-func (h *Home) connectionType(c *ui.Context, switcher desktop.PluginEntrySwitcher, current backend.Profile) {
+func (h *Home) connectionType(switcher desktop.PluginEntrySwitcher, current backend.Profile) {
 	profiles := []backend.Profile{backend.ProfileSubsonic, backend.ProfileNavidrome, backend.ProfileJellyfin, backend.ProfileGonic}
 	labels := make([]string, len(profiles))
 	for i, profile := range profiles {
 		labels[i] = profile.Name
 	}
-	selected := current.Name
-	ui.Row(c).Padding(12, 16).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "连接类型").Grow(1).FontSize(13.5).FontWeight(500)
-		if ui.Select(c.Key("connection-type"), &selected, labels).Label("连接类型").Width(170).Changed() {
+	selected := ui.NewSignal(current.Name)
+	ui.Row().Style(s.Padding(12, 16), s.Gap(12), s.Align(s.Center)).Children(func() {
+		ui.Text("连接类型").Style(s.Grow(1), s.FontSize(13.5), s.FontWeight(500))
+		ui.Select(selected, labels).Key("connection-type").Label("连接类型").Style(s.Width(170)).OnChange(func() {
 			for i, label := range labels {
-				if selected == label && profiles[i].ID != current.ID {
+				if selected.Get() == label && profiles[i].ID != current.ID {
 					switcher.SwitchPluginEntry(string(profiles[i].ID))
 					break
 				}
 			}
-		}
+		})
 	})
 }
 
-func (h *Home) transcodeSettings(c *ui.Context, t ui.Theme) {
+func (h *Home) transcodeSettings(t ui.Theme) {
 	if h.runtime == nil {
 		return
 	}
 	transcode := h.runtime.Transcode()
-	mode, bitrate := transcode.Mode, transcode.Bitrate
-	ui.Row(c).Padding(12, 16).Gap(16).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(3).Children(func() {
-			ui.Text(c, "播放码率").FontSize(13.5).FontWeight(500)
-			ui.Text(c, "限制在线播放音质码率；服务端将按此限制转码").FontSize(12).TextColor(t.TextMuted)
+	mode, bitrate := ui.NewSignal(transcode.Mode), transcode.Bitrate
+	ui.Row().Style(s.Padding(12, 16), s.Gap(16), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
+			ui.Text("播放码率").Style(s.FontSize(13.5), s.FontWeight(500))
+			ui.Text("限制在线播放音质码率；服务端将按此限制转码").Style(s.FontSize(12), s.TextColor(t.TextMuted))
 		})
 		values := h.runtime.TranscodeBitrates()
 		labels := make([]string, len(values))
@@ -111,35 +115,38 @@ func (h *Home) transcodeSettings(c *ui.Context, t ui.Theme) {
 				chosen = labels[i]
 			}
 		}
-		if ui.Select(c.Key("subsonic-transcode-bitrate"), &chosen, labels).Label("播放码率").Width(150).Disabled(mode == transcodeNative).Changed() {
+		choice := ui.NewSignal(chosen)
+		ui.Select(choice, labels).Key("subsonic-transcode-bitrate").Label("播放码率").Style(s.Width(150)).AccessDisabled(func() bool { return mode.Get() == transcodeNative }).OnChange(func() {
 			for i, label := range labels {
-				if label == chosen {
-					h.runtime.SetTranscode(transcodeSettings{Mode: mode, Bitrate: values[i]})
+				if label == choice.Get() {
+					h.runtime.SetTranscode(transcodeSettings{Mode: mode.Get(), Bitrate: values[i]})
 					break
 				}
 			}
-		}
+		})
 	})
-	ui.Row(c).Padding(12, 16).Gap(16).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(3).Children(func() {
-			ui.Text(c, "转码策略").FontSize(13.5).FontWeight(500)
-			ui.Text(c, "自动模式在遇到播放器不支持的音频格式时自动转码为 MP3").FontSize(12).TextColor(t.TextMuted)
+	ui.Row().Style(s.Padding(12, 16), s.Gap(16), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
+			ui.Text("转码策略").Style(s.FontSize(13.5), s.FontWeight(500))
+			ui.Text("自动模式在遇到播放器不支持的音频格式时自动转码为 MP3").Style(s.FontSize(12), s.TextColor(t.TextMuted))
 		})
 		labels := []string{"自动转码", "仅原始格式", "始终转码"}
 		chosen := labels[0]
-		if mode == transcodeNative {
+		if mode.Get() == transcodeNative {
 			chosen = labels[1]
-		} else if mode == transcodeAlways {
+		} else if mode.Get() == transcodeAlways {
 			chosen = labels[2]
 		}
-		if ui.Select(c.Key("subsonic-transcode-mode"), &chosen, labels).Label("转码策略").Width(150).Changed() {
+		choice := ui.NewSignal(chosen)
+		ui.Select(choice, labels).Key("subsonic-transcode-mode").Label("转码策略").Style(s.Width(150)).OnChange(func() {
 			m := transcodeAuto
-			if chosen == labels[1] {
+			if choice.Get() == labels[1] {
 				m = transcodeNative
-			} else if chosen == labels[2] {
+			} else if choice.Get() == labels[2] {
 				m = transcodeAlways
 			}
-			h.runtime.SetTranscode(transcodeSettings{Mode: m, Bitrate: bitrate})
-		}
+			mode.Set(m)
+			h.runtime.SetTranscode(transcodeSettings{Mode: m, Bitrate: h.runtime.Transcode().Bitrate})
+		})
 	})
 }

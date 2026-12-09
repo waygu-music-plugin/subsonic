@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	backend "github.com/waygu-music-plugin/subsonic/internal/client"
 )
@@ -11,11 +12,15 @@ import (
 func (h *Home) disconnect() {
 	h.connectionGen++
 	gen, ctx := h.connectionGen, h.scope
-	h.connectionOpen, h.connectionBusy, h.connectionError = false, false, ""
+	h.connectionOpen.Set(false)
+	h.connectionBusy, h.connectionError = false, ""
+	h.refreshConnectionForm()
 	if h.runtime != nil {
 		go func() {
 			err := h.runtime.Disconnect(context.Background())
 			h.postResult(ctx, func() {
+				defer h.refreshConnectionForm()
+				defer h.refreshConnection()
 				if gen != h.connectionGen {
 					return
 				}
@@ -42,11 +47,14 @@ func (h *Home) openConnection() {
 	h.formUser = cfg.Username
 	h.formInsecure = cfg.HTTPS
 	h.formPassword = ""
-	h.connectionError, h.connectionBusy, h.connectionOpen = "", false, true
+	h.connectionError, h.connectionBusy = "", false
+	h.refreshConnectionForm()
+	h.connectionOpen.Set(true)
 	h.host.OpenSettings()
 }
 
 func (h *Home) submitConnection() {
+	defer h.refreshConnectionForm()
 	if h.connectionBusy {
 		return
 	}
@@ -78,6 +86,8 @@ func (h *Home) submitConnection() {
 	go func() {
 		err := h.runtime.Connect(ctx, cfg)
 		h.postResult(ctx, func() {
+			defer h.refreshConnectionForm()
+			defer h.refreshConnection()
 			if gen != h.connectionGen {
 				return
 			}
@@ -86,83 +96,76 @@ func (h *Home) submitConnection() {
 				h.connectionError = err.Error()
 				return
 			}
-			h.connectionOpen, h.formPassword = false, ""
+			h.formPassword = ""
+			h.connectionOpen.Set(false)
 			h.host.Invalidate()
 		})
 	}()
 }
 
-func (h *Home) connectionDialog(c *ui.Context) {
-	if h == nil || !h.connectionOpen {
-		return
-	}
-	t := c.Theme()
+func (h *Home) connectionDialog() {
 	prof := h.state.Profile()
-	dialogKey := "connection-dialog-" + string(prof.ID)
-	ui.DialogBase(c.Key(dialogKey), &h.connectionOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.35))
-		panel.Width(380).Padding(24).Radius(18).Gap(14).Background(t.Background).Border(1, t.Border).
-			Shadow(0, 24, 60, -12, ui.RGBA(0, 0, 0, 0.4)).
-			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.94}, Exit: &ui.Motion{Scale: 0.96}})
-		ui.Text(c, "连接 "+prof.Name+" 服务器").FontSize(17).FontWeight(700)
-		ui.Text(c, prof.Description).FontSize(12.5).TextColor(t.TextMuted).LineHeight(1.4).Margin(-8, 0, 0, 0)
-
-		field := func(key, label, hint string, value *string, secret bool) {
-			ui.Column(c.Key(string(prof.ID) + "-dialog-" + key)).Gap(5).Children(func() {
-				ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(t.TextMuted)
-				in := ui.TextInput(c.Key(string(prof.ID)+"-dialog-"+key+"-input"), value).Placeholder(hint).Label(label).FontSize(14)
-				if secret {
-					in.Password()
-				}
+	key := string(prof.ID) + "-connection"
+	ui.DialogBase(h.connectionOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(s.Background(s.RGBA(0, 0, 0, .35)))
+		panel.Key(key).Style(s.Width(380), s.Padding(24), s.Radius(18), s.Gap(14),
+			s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+			s.Shadow(s.BoxShadow{Y: 24, Blur: 60, Spread: -12, Color: s.RGBA(0, 0, 0, .4)}),
+			ui.Animate(&ui.Transition{Animation: ui.Snappy}), s.Enter(s.Scale(.94)), s.Exit(s.Scale(.96)))
+		ui.Text("连接 "+prof.Name+" 服务器").Style(s.FontSize(17), s.FontWeight(700))
+		ui.Text(prof.Description).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.4), s.Margin(-8, 0, 0, 0))
+		address, user, password := ui.NewSignal(h.formAddress), ui.NewSignal(h.formUser), ui.NewSignal(h.formPassword)
+		insecure := ui.NewSignal(h.formInsecure)
+		submit := func() {
+			h.formAddress, h.formUser, h.formPassword = address.Get(), user.Get(), password.Get()
+			h.formInsecure = insecure.Get()
+			h.submitConnection()
+		}
+		field := func(key, label, hint string, value *ui.Signal[string], secret bool) {
+			ui.Column().Key(key).Style(s.Gap(5)).Children(func() {
+				ui.Text(label).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+				in := ui.TextInput(value).Placeholder(hint).Password(secret).OnSubmit(submit)
+				in.Element.Style(s.FontSize(14)).Label(label)
 				if key == "address" {
 					in.AutoFocus()
 				}
-				if in.Submitted() {
-					h.submitConnection()
-				}
 			})
 		}
+		field("address", "服务器地址", prof.DefaultHint, address, false)
+		field("user", "用户名", prof.Name+" 账号用户名", user, false)
+		field("password", "密码", prof.Name+" 账号密码", password, true)
 
-		field("address", "服务器地址", prof.DefaultHint, &h.formAddress, false)
-		field("user", "用户名", prof.Name+" 账号用户名", &h.formUser, false)
-		field("password", "密码", prof.Name+" 账号密码", &h.formPassword, true)
+		ui.Checkbox(insecure, "允许自签名证书（跳过 TLS 验证）").Key(key + "-insecure")
 
-		ui.Row(c.Key(string(prof.ID) + "-dialog-tls")).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Checkbox(c.Key(string(prof.ID)+"-dialog-insecure"), &h.formInsecure, "允许自签名证书（跳过 TLS 验证）")
+		ui.Show(func() bool { return h.connectionForm.Get().err != "" }, func() {
+			ui.Text(func() string { return h.connectionForm.Get().err }).Style(s.FontSize(12.5), s.TextColor(s.Palette.Accent))
 		})
-
-		if h.connectionError != "" {
-			ui.Text(c, h.connectionError).FontSize(12.5).TextColor(t.Accent)
-		}
-
-		ui.Row(c).Gap(10).Justify(ui.End).Margin(4, 0, 0, 0).Children(func() {
-			if actionPill(c, string(prof.ID)+"-dialog-cancel", nil, "取消", false).Disabled(h.connectionBusy).Clicked() {
-				h.connectionOpen = false
-			}
-			label := "连接"
-			if h.connectionBusy {
-				label = "正在连接…"
-			}
-			ok := actionPill(c, string(prof.ID)+"-dialog-submit", iconServer, label, true).Disabled(h.connectionBusy)
-			if ok.Clicked() {
-				h.submitConnection()
-			}
+		ui.Row().Style(s.Gap(10), s.Justify(s.End), s.Margin(4, 0, 0, 0)).Children(func() {
+			busy := func() bool { return h.connectionForm.Get().busy }
+			actionPill(key+"-cancel", nil, "取消", false).AccessDisabled(busy).OnClick(func() { h.connectionOpen.Set(false) })
+			ui.DynamicOn(busy, func(working bool) {
+				label := "连接"
+				if working {
+					label = "正在连接…"
+				}
+				actionPill(key+"-confirm", iconServer, label, true).AccessDisabled(busy).OnClick(submit)
+			})
 		})
 	})
 }
 
-func (h *Home) connectionPage(c *ui.Context) {
-	t := c.Theme()
+func (h *Home) connectionPage() {
 	prof := h.state.Profile()
-	ui.Column(c).Fill().Center().Gap(10).Children(func() {
-		ui.Text(c, "连接 "+prof.Name+" 服务器").FontSize(20).FontWeight(700)
-		ui.Text(c, prof.Description).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, "直接串流原始音质（FLAC、MP3、AAC、OGG 等），支持歌词与封面").FontSize(12).TextColor(t.TextMuted)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+		ui.Text("连接 "+prof.Name+" 服务器").Style(s.FontSize(20), s.FontWeight(700))
+		ui.Text(prof.Description).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+		ui.Text("直接串流原始音质（FLAC、MP3、AAC、OGG 等），支持歌词与封面").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+
 		if err := h.state.Error(); err != nil {
-			ui.Text(c, err.Error()).FontSize(12.5).TextColor(t.Accent)
+			ui.Text(err.Error()).Style(s.FontSize(12.5), s.TextColor(s.Palette.Accent))
 		}
-		if actionPill(c, "open-"+string(prof.ID)+"-settings", iconServer, "打开设置并连接", true).Clicked() {
+		actionPill("open-"+string(prof.ID)+"-settings", iconServer, "打开设置并连接", true).OnClick(func() {
 			h.host.OpenSettings()
-		}
+		})
 	})
 }

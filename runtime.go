@@ -212,8 +212,15 @@ func (a *Adapter) connectOnActivation(event appplatform.Activation, playback app
 	if !rt.Configured() {
 		return
 	}
-	restore := func() {
+	publish := func(err error) {
 		a.home.postResult(event.Context, func() {
+			a.home.refreshConnection()
+			if err != nil {
+				if event.ColdStart && !errors.Is(err, context.Canceled) {
+					a.home.host.Toast(err.Error())
+				}
+				return
+			}
 			if playback != nil && rt.Connected() && a.home.host.Playback().Current() == nil {
 				if session, ok := playback.LoadSession(); ok {
 					playback.Restore(session)
@@ -222,25 +229,19 @@ func (a *Adapter) connectOnActivation(event appplatform.Activation, playback app
 		})
 	}
 	if !event.ColdStart && rt.Connected() {
-		restore()
+		publish(nil)
 		go a.state.loadInitialLibrary(event.Context)
 		return
 	}
 	cfg := rt.Config()
 	go func() {
-		if !event.ColdStart {
-			if rt.Connect(event.Context, cfg) == nil {
-				restore()
-			}
-			return
+		connect := func(ctx context.Context) error { return rt.Connect(ctx, cfg) }
+		var err error
+		if event.ColdStart {
+			err = appplatform.Retry(event.Context, []time.Duration{0, 1500 * time.Millisecond, 3 * time.Second}, connect)
+		} else {
+			err = connect(event.Context)
 		}
-		err := appplatform.Retry(event.Context, []time.Duration{0, 1500 * time.Millisecond, 3 * time.Second}, func(ctx context.Context) error {
-			return rt.Connect(ctx, cfg)
-		})
-		if err == nil {
-			restore()
-		} else if !errors.Is(err, context.Canceled) {
-			a.home.postResult(event.Context, func() { a.home.host.Toast(err.Error()) })
-		}
+		publish(err)
 	}()
 }

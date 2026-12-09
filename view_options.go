@@ -21,8 +21,8 @@ type TrackView struct {
 	Sub            string
 	Cover          string
 	OnPlay         func(int)
-	Header         func(*ui.Context)
-	HeaderSkeleton func(*ui.Context)
+	Header         func()
+	HeaderSkeleton func()
 	Menu           func(*ui.Menu, *pluginapi.Track, int64)
 	Liked          func(int64) bool
 	Favorite       func(pluginapi.Track, bool)
@@ -33,8 +33,8 @@ type CardView struct {
 	Title          string
 	Sub            string
 	Count          int
-	Header         func(*ui.Context)
-	HeaderSkeleton func(*ui.Context)
+	Header         func()
+	HeaderSkeleton func()
 	Sort           []SortChoice
 	Current        string
 	OnSort         func(string)

@@ -3,9 +3,9 @@ module github.com/waygu-music-plugin/subsonic
 go 1.27.3
 
 require (
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v1.0.0-beta.8
 	github.com/supersonic-app/go-subsonic v0.0.0-20260807144657-acbe3dde04b7
-	github.com/waygu-music-plugin/sdk v0.1.3
+	github.com/waygu-music-plugin/sdk v0.1.5
 	golang.org/x/image v0.46.0
 )
 

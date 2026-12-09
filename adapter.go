@@ -63,11 +63,14 @@ func NewAdapter(host Host, profile backend.Profile, settings *platformPreference
 	}
 	runtime := NewRuntime(state, settings, persist)
 	state.SetTranscode(runtime.Transcode())
+	home := NewHome(state, host, runtime)
+	state.playlistsChanged = home.publishPlaylists
+	state.favoritesChanged = home.favoriteChanged
 	return &Adapter{
 		profile: profile,
 		state:   state,
 		runtime: runtime,
-		home:    NewHome(state, host, runtime),
+		home:    home,
 	}
 }
 

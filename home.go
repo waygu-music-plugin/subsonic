@@ -2,7 +2,7 @@ package subsonic
 
 import (
 	"context"
-	"time"
+	"reflect"
 
 	"github.com/egoist/mygo/ui"
 
@@ -11,37 +11,45 @@ import (
 )
 
 type Home struct {
-	state   *State
-	scope   context.Context
-	host    Host
-	runtime *RuntimeAdapter
-	route   Route
-	history []Route
-	forward []Route
+	navigation     *ui.Signal[navigationView]
+	connectionView *ui.Signal[connectionStatus]
+	connectionForm *ui.Signal[connectionFormStatus]
+	playlistView   *ui.Signal[[]pluginapi.Playlist]
 
-	laidOutRoute                Route
-	trackList, platformCardList ui.ListState
-	platformHeroSince           time.Time
-	underTop, underBottom       bool
-	rowBars                     barState
+	nowPlayingViewOpen *ui.Signal[bool]
+	edgeRevision       *ui.Signal[uint64]
+	favoriteView       *ui.Signal[uint64]
+	state              *State
+	scope              context.Context
+	host               Host
+	runtime            *RuntimeAdapter
+	route              Route
+	history            []Route
+	forward            []Route
+
+	laidOutRoute            Route
+	trackScroll, cardScroll *ui.ScrollState
+
+	underTop, underBottom bool
+	rowBars               barState
 	playbackView
 
-	searchInput ui.Handle
+	searchInput ui.Element
 
 	formAddress     string
 	formUser        string
 	formPassword    string
 	formInsecure    bool
-	connectionOpen  bool
+	connectionOpen  *ui.Signal[bool]
 	connectionBusy  bool
 	connectionError string
 	connectionGen   uint64
-	accountOpen     bool
+	accountOpen     *ui.Signal[bool]
 	search          string
-	navScroll       ui.ScrollState
+	navScroll       *ui.ScrollState
 
-	nameOpen   bool
-	deleteOpen bool
+	nameOpen   *ui.Signal[bool]
+	deleteOpen *ui.Signal[bool]
 	name       string
 	rename     *pluginapi.Playlist
 	delete     *pluginapi.Playlist
@@ -51,10 +59,12 @@ type Home struct {
 	folderID        string
 	folderPageData  backend.FolderPage
 	folderLoading   bool
+	catalogSortView *ui.Signal[uint64]
+	folderRevision  *ui.Signal[uint64]
 	folderError     string
 	folderHistory   []string
-	folderScroll    ui.ScrollState
-	folderListState ui.ListState
+	folderScroll    *ui.ScrollState
+	folderListState *ui.ScrollState
 	folderCrumbs    []folderCrumb
 }
 
@@ -78,12 +88,25 @@ func NewHome(state *State, host Host, runtimes ...*RuntimeAdapter) *Home {
 		runtime: runtime,
 		route:   Route{Page: PageLibrary},
 	}
+	h.connectionOpen, h.accountOpen, h.nameOpen, h.deleteOpen = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
+	h.navigation = ui.NewSignal(navigationView{route: h.route})
+	h.connectionView = ui.NewSignal(connectionStatus{})
+	h.connectionForm = ui.NewSignal(connectionFormStatus{})
+	h.playlistView = ui.NewSignalFunc([]pluginapi.Playlist(nil), func(a, b []pluginapi.Playlist) bool { return reflect.DeepEqual(a, b) })
+	h.folderListState = ui.NewScrollState()
+	h.refreshConnection()
+	h.queueAt = -1
+	if host != nil {
+		h.settings = host.Presentation()
+		h.npPane = h.lyricsPaneChosen()
+	}
 	if state != nil {
 		cfg := toConnectionConfig(state.Config())
 		h.formAddress = cfg.Address
 		h.formUser = cfg.Username
 		h.formInsecure = cfg.HTTPS
 	}
+	h.navScroll, h.folderScroll = ui.NewScrollState(), ui.NewScrollState()
 	return h
 }
 
@@ -104,6 +127,7 @@ func (h *Home) ResetNavigation(route Route) {
 	h.history, h.forward = nil, nil
 	h.openRoute(route)
 	h.resetPageLayout()
+	h.refreshConnection()
 }
 
 func (h *Home) SearchText() *string {
@@ -130,14 +154,10 @@ func (h *Home) Open(route Route) {
 
 func (h *Home) openRoute(route Route) {
 	h.route = route
-	if (route.Page == PageSearch || route.Page == PageSearchAlbums || route.Page == PageSearchArtists) && h.state != nil {
-		if err := h.state.Catalog().Search(route.Query); err != nil {
-			h.state.SetError(err)
-		}
-	}
 	if route.Page == PageFolders && h.state != nil && h.state.Connected() {
 		h.loadFolder(route.Query)
 	}
+	h.navigation.Set(navigationView{h.route, h.CanBack(), h.CanForward()})
 }
 
 func (h *Home) Back() {
@@ -166,55 +186,77 @@ func (h *Home) CloseTransient() {
 	if h == nil {
 		return
 	}
-	h.accountOpen = false
+	h.accountOpen.Set(false)
 	h.closePlaybackView()
 	h.connectionGen++
-	h.connectionOpen, h.connectionBusy, h.connectionError = false, false, ""
-	h.nameOpen, h.deleteOpen = false, false
+	h.connectionOpen.Set(false)
+	h.connectionBusy, h.connectionError = false, ""
+	h.refreshConnectionForm()
+	h.nameOpen.Set(false)
+	h.deleteOpen.Set(false)
 }
 
 func (h *Home) navigate(route Route) {
 	h.Open(route)
-	h.nowPlaying = false
+	h.setNowPlaying(false)
 	h.host.Invalidate()
 }
 
-func (h *Home) content(c *ui.Context) {
+func (h *Home) content() {
 	if h == nil || h.host == nil || h.state == nil {
 		return
 	}
-	if h.laidOutRoute != h.route {
-		h.resetPageLayout()
+	type scene struct {
+		route                 Route
+		connected, connecting bool
 	}
-	if h.state.Connecting() {
-		h.connectionLoading(c)
-		h.dialogs(c)
-		return
-	}
-	if !h.state.Connected() {
-		h.connectionPage(c)
-		h.dialogs(c)
-		return
-	}
-	switch h.route.Page {
-	case PageSearch, PageSearchAlbums, PageSearchArtists, PageAlbums, PageArtists:
-		h.cardsPage(c)
-	case PageFolders:
-		h.folderPage(c)
-	default:
-		h.listPage(c)
-	}
-	h.dialogs(c)
+	ui.DynamicOn(func() scene {
+		status := h.connectionView.Get()
+		return scene{h.navigation.Get().route, status.connected, status.connecting}
+	}, func(current scene) {
+		if h.laidOutRoute != current.route {
+			h.resetPageLayout()
+		}
+		switch {
+		case current.connecting:
+			h.connectionLoading()
+		case !current.connected:
+			h.connectionPage()
+		default:
+			h.renderPage(current.route)
+		}
+	})
+	h.dialogs()
 }
 
-func (h *Home) connectionLoading(c *ui.Context) {
+func (h *Home) catalogSortChanges() *ui.Signal[uint64] {
+	if h.catalogSortView == nil {
+		h.catalogSortView = ui.NewSignal(uint64(0))
+	}
+	return h.catalogSortView
+}
+
+func (h *Home) renderPage(route Route) {
+	switch route.Page {
+	case PageAlbums, PageArtists:
+		ui.DynamicOn(h.catalogSortChanges().Get, func(uint64) { h.cardsPage() })
+	case PageSearch, PageSearchAlbums, PageSearchArtists:
+		h.cardsPage()
+	case PageFolders:
+		h.folderPage()
+	default:
+		h.listPage()
+	}
+}
+
+func (h *Home) connectionLoading() {
 	switch h.route.Page {
 	case PageSearch:
-		h.platformSearchSkeleton(c)
+		h.platformSearchSkeleton()
 	case PageSearchAlbums, PageSearchArtists, PageAlbums, PageArtists:
-		h.platformCardsSkeleton(c, h.cardSkeletonView())
+		h.platformCardsSkeleton(h.cardSkeletonView())
 	default:
-		h.platformTrackSkeleton(c, TrackView{})
+		h.platformTrackSkeleton(TrackView{})
 	}
 }
 
@@ -239,6 +281,7 @@ func (h *Home) RequestFavorite(tr pluginapi.Track, liked bool) {
 						favList.Refresh()
 					}
 				}
+				h.favoriteChanged()
 				h.host.Invalidate()
 			})
 		}
@@ -297,4 +340,70 @@ func (h *Home) postResult(ctx context.Context, fn func()) {
 			fn()
 		}
 	})
+}
+
+func (h *Home) nowPlayingSignal() *ui.Signal[bool] {
+	if h.nowPlayingViewOpen == nil {
+		h.nowPlayingViewOpen = ui.NewSignal(h.nowPlaying)
+	}
+	return h.nowPlayingViewOpen
+}
+
+func (h *Home) setNowPlaying(open bool) {
+	h.nowPlaying = open
+	h.nowPlayingSignal().Set(open)
+}
+func (h *Home) edgeSignal() *ui.Signal[uint64] {
+	if h.edgeRevision == nil {
+		h.edgeRevision = ui.NewSignal(uint64(0))
+	}
+	return h.edgeRevision
+}
+
+func (h *Home) setEdges(top, bottom bool) {
+	if h.underTop == top && h.underBottom == bottom {
+		return
+	}
+	h.underTop, h.underBottom = top, bottom
+	revision := h.edgeSignal()
+	revision.Set(revision.Peek() + 1)
+}
+
+type navigationView struct {
+	route         Route
+	back, forward bool
+}
+
+type connectionStatus struct {
+	connected, connecting bool
+	username, errorText   string
+}
+
+type connectionFormStatus struct {
+	busy bool
+	err  string
+}
+
+func (h *Home) refreshConnectionForm() {
+	if h.connectionForm != nil {
+		h.connectionForm.Set(connectionFormStatus{h.connectionBusy, h.connectionError})
+	}
+}
+
+func (h *Home) refreshConnection() {
+	if h.state == nil || h.connectionView == nil {
+		return
+	}
+	state := connectionStatus{connected: h.state.Connected(), connecting: h.state.Connecting(), username: h.state.Config().Username}
+	if err := h.state.Error(); err != nil {
+		state.errorText = err.Error()
+	}
+	h.connectionView.Set(state)
+	h.publishPlaylists()
+}
+
+func (h *Home) publishPlaylists() {
+	if h.playlistView != nil && h.state != nil {
+		h.playlistView.Set(h.state.Playlists())
+	}
 }

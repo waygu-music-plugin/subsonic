@@ -7,16 +7,12 @@ import (
 
 	"github.com/waygu-music-plugin/sdk/pluginapi"
 	"github.com/waygu-music-plugin/sdk/pluginapi/paging"
+	"github.com/waygu-music-plugin/sdk/plugintest"
 )
-
-type searchTestHost struct{ Host }
-
-func (searchTestHost) Player() PlayerPort                     { return nil }
-func (searchTestHost) Artwork(string, int) (*ui.Bitmap, bool) { return nil, true }
 
 // A search result can be played after the songs, albums and artists have all loaded.
 func TestSubsonicSearchWaitsForAllFirstPages(t *testing.T) {
-	home := NewHome(NewState(), searchTestHost{})
+	home := NewHome(NewState(), plugintest.NewHost(ID))
 	songs := paging.New[pluginapi.Track](20, 0, nil, nil)
 	songs.Land(0, []pluginapi.Track{{ID: 1, Name: "Sample song"}}, 1)
 	albums := paging.New[pluginapi.Playlist](20, 0, nil, nil)
@@ -24,7 +20,7 @@ func TestSubsonicSearchWaitsForAllFirstPages(t *testing.T) {
 	results := SearchResults{Query: "sample", Songs: songs, Albums: albums, Artists: artists}
 	played := 0
 	view := SearchView{Play: func(int) { played++ }}
-	tt := ui.NewTester(func(c *ui.Context) { home.renderSearch(c, results, view) }, 1200, 800)
+	tt := ui.NewTester(func() { home.renderSearch(results, view) }, 1200, 800)
 	albums.Land(0, nil, 0)
 	tt.Frame()
 	_ = tt.Click("Sample song")

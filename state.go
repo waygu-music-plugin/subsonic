@@ -13,14 +13,16 @@ import (
 type State struct {
 	mu sync.RWMutex
 
-	profile    backend.Profile
-	client     *backend.Client
-	provider   *backend.Provider
-	config     backend.Config
-	connectGen uint64
-	connecting bool
-	err        error
-	post       func(func())
+	profile          backend.Profile
+	client           *backend.Client
+	provider         *backend.Provider
+	config           backend.Config
+	connectGen       uint64
+	connecting       bool
+	err              error
+	post             func(func())
+	playlistsChanged func()
+	favoritesChanged func()
 
 	playlists             []pluginapi.Playlist
 	initialLibraryPending bool
@@ -202,7 +204,12 @@ func (s *State) LikedTrack(tr *pluginapi.Track) bool {
 	if s == nil || tr == nil {
 		return false
 	}
-	return s.Liked(tr.ID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if liked, ok := s.liked[tr.ID]; ok {
+		return liked
+	}
+	return tr.Fav
 }
 
 func (s *State) Liked(id int64) bool {
@@ -221,7 +228,7 @@ func (s *State) RecordTracks(items []pluginapi.Track) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, tr := range items {
-		if tr.Fav {
+		if _, known := s.liked[tr.ID]; !known && tr.Fav {
 			s.liked[tr.ID] = true
 		}
 	}
@@ -278,7 +285,7 @@ func (s *State) SetFavorite(ctx context.Context, tr *pluginapi.Track, liked bool
 		return nil
 	}
 	s.likeBusy[tr.ID] = true
-	prev := s.liked[tr.ID]
+	prev, known := s.liked[tr.ID]
 	s.liked[tr.ID] = liked
 	post := s.post
 	s.mu.Unlock()
@@ -294,7 +301,11 @@ func (s *State) SetFavorite(ctx context.Context, tr *pluginapi.Track, liked bool
 	}
 	delete(s.likeBusy, tr.ID)
 	if err != nil {
-		s.liked[tr.ID] = prev
+		if known {
+			s.liked[tr.ID] = prev
+		} else {
+			delete(s.liked, tr.ID)
+		}
 	}
 	s.mu.Unlock()
 
@@ -516,8 +527,8 @@ func (s *State) RefreshPlaylists(ctx context.Context) error {
 	s.playlists = out
 	s.mu.Unlock()
 
-	if s.post != nil {
-		s.post(func() {})
+	if s.post != nil && s.playlistsChanged != nil {
+		s.post(s.playlistsChanged)
 	}
 	return nil
 }
@@ -550,18 +561,27 @@ func (s *State) LoadLiked(ctx context.Context) error {
 		s.likedAlbums = make(map[string]bool)
 	}
 	for _, c := range starred.Song {
-		s.liked[backend.IDWithPlatform(s.profile.ID, c.ID)] = true
+		id := backend.IDWithPlatform(s.profile.ID, c.ID)
+		if _, known := s.liked[id]; !known {
+			s.liked[id] = true
+		}
 	}
 	for _, a := range starred.Album {
-		s.likedAlbums[a.ID] = true
-		if s.client != nil {
-			s.client.SetAlbumStarred(a.ID, true)
+		if _, known := s.likedAlbums[a.ID]; !known {
+			s.likedAlbums[a.ID] = true
+			if s.client != nil {
+				s.client.SetAlbumStarred(a.ID, true)
+			}
 		}
 	}
 	s.mu.Unlock()
 
-	if s.post != nil {
-		s.post(func() {})
+	if s.post != nil && s.favoritesChanged != nil {
+		s.post(func() {
+			if ctx.Err() == nil && s.Generation() == generation {
+				s.favoritesChanged()
+			}
+		})
 	}
 	return nil
 }
